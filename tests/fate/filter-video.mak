@@ -769,12 +769,33 @@ FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT NEGATE DEFLICKER) += $(
 $(FATE_DEFLICKER): FMT = $(call FATE_TARGET_WORD,5)
 $(FATE_DEFLICKER): CMD = framecrc -lavfi "$(call FATE_TSRC2,$(call FATE_NE,$(FMT)),,1.2),negate=components=y:enable=not(mod(n\,3)),deflicker=s=4:m=$(call FATE_TARGET_WORD,4),scale" -frames:v 5 -pix_fmt $(FMT)
 
+# the metadata of a black first frame
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER NULLSRC_FILTER FORMAT_FILTER GEQ_FILTER DEFLICKER_FILTER) += fate-filter-deflicker-black
+fate-filter-deflicker-black: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -of compact=p=0 -show_entries frame=pts:frame_tags -read_intervals "%+\#1" -bitexact -f lavfi "nullsrc=s=16x16:r=5:d=1,format=yuv420p,geq=lum=if(eq(N\,0)\,0\,16):cb=128:cr=128,deflicker=s=4:m=pm"
+
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT NEGATE DEFLICKER) += fate-filter-deflicker-short-median
 # three frames in a window of seven
 fate-filter-deflicker-short-median: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,0.6),negate=components=y:enable=eq(n\,1),deflicker=s=7:m=median"
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT NEGATE DEFLICKER) += fate-filter-deflicker-median
 fate-filter-deflicker-median: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,2),negate=components=y:enable=not(mod(n\,3)),deflicker=s=5:m=median" -frames:v 5
+
+# a full window of luma 16, where 16^32 overflows a float
+FATE_DEFLICKER_OVERFLOW = $(addprefix fate-filter-deflicker-overflow-, gm pm)
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ DEFLICKER) += $(FATE_DEFLICKER_OVERFLOW)
+$(FATE_DEFLICKER_OVERFLOW): CMD = framecrc -lavfi "nullsrc=s=16x16:r=5:d=6.6,format=yuv420p,geq=lum=16:cb=128:cr=128,deflicker=s=32:m=$(call FATE_TARGET_WORD,5)" -frames:v 1
+$(FATE_DEFLICKER_OVERFLOW): REF = $(SRC_PATH)/tests/ref/fate/filter-deflicker-overflow
+
+# a black frame in the window, and powers of 1/255 that underflow a double
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ DEFLICKER) += fate-filter-deflicker-zero-gm fate-filter-deflicker-underflow-pm
+fate-filter-deflicker-zero-gm: CMD = framecrc -lavfi "nullsrc=s=16x16:r=5:d=1,format=yuv420p,geq=lum=if(eq(N\,1)\,0\,16):cb=128:cr=128,deflicker=s=4:m=gm" -frames:v 1
+fate-filter-deflicker-underflow-pm: CMD = framecrc -lavfi "nullsrc=s=16x16:r=25:d=6,format=yuv420p,geq=lum=if(eq(N\,0)\,255\,1):cb=128:cr=128,deflicker=s=129:m=pm" -frames:v 1
+
+# three frames of luma 64 in a window of 21
+FATE_DEFLICKER_SHORT = $(addprefix fate-filter-deflicker-short-, am gm hm qm cm pm)
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ DEFLICKER) += $(FATE_DEFLICKER_SHORT)
+$(FATE_DEFLICKER_SHORT): CMD = framecrc -lavfi "nullsrc=s=16x16:r=5:d=0.6,format=yuv420p,geq=lum=64:cb=128:cr=128,deflicker=s=21:m=$(call FATE_TARGET_WORD,5)"
+$(FATE_DEFLICKER_SHORT): REF = $(SRC_PATH)/tests/ref/fate/filter-deflicker-short
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT SETPTS DEJUDDER) += fate-filter-dejudder
 fate-filter-dejudder: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,1,12),setpts=N+floor(N/4),dejudder"
@@ -826,6 +847,18 @@ fate-filter-fftdnoiz-planes: CMD = framecrc -filter_complex_threads 1 -lavfi "$(
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT FFTDNOIZ) += fate-filter-fftdnoiz-temporal
 fate-filter-fftdnoiz-temporal: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,0.6),fftdnoiz=sigma=20:prev=1:next=1:overlap=0.7:block=16"
 
+# one neighbour, the 2-point transform has SIMD that needs aligned buffers
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT FFTDNOIZ) += fate-filter-fftdnoiz-prev
+fate-filter-fftdnoiz-prev: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,0.6),fftdnoiz=sigma=20:prev=1"
+
+# EOF before any frame, no output expected
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT SELECT FFTDNOIZ) += fate-filter-fftdnoiz-empty
+fate-filter-fftdnoiz-empty: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p),select=0,fftdnoiz=next=1"
+
+# frames 2 and 4 are denoised, the others pass through unchanged
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT FFTDNOIZ) += fate-filter-fftdnoiz-enable
+fate-filter-fftdnoiz-enable: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,1),fftdnoiz=sigma=20:next=1:enable=eq(n\,2)+eq(n\,4)"
+
 # ramps padded to [a,b,c,b] have no Nyquist term, so the output is
 # gray10 120+144*X+48*Y+16*N, Y 26+4*N, U 36+4*X, V 94+12*X+4*Y
 FFTFILT_WEIGHT = if(eq(X+Y\,0)\,0.5\,if(eq(Y\,0)\,0.75\,0.25))
@@ -833,6 +866,14 @@ FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SCALE FFTFILT) += fate-fil
 FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ FFTFILT) += fate-filter-fftfilt-yuv420p
 fate-filter-fftfilt-gray10le: CMD = framecrc -lavfi "nullsrc=s=3x3:r=5:d=0.4,format=gray10,geq=lum=200+192*X+192*Y+32*N,fftfilt=dc_Y=5:weight_Y=$(FFTFILT_WEIGHT),scale" -pix_fmt gray10le
 fate-filter-fftfilt-yuv420p: CMD = framecrc -lavfi "nullsrc=s=6x6:r=5:d=0.4,format=yuv420p,geq=lum=32+8*N:cb=64+16*X:cr=128+16*X+16*Y,fftfilt=dc_Y=10:dc_U=20:dc_V=30:weight_Y=0.5:weight_U=0.25:weight_V=$(FFTFILT_WEIGHT)"
+
+# Y alternates by column and U by row, halving only the Nyquist weight gives
+# Y 176/80 and U 168/88, and weight 1 keeps the V checkerboard at 192/64
+FFTFILT_NYQUIST = fftfilt=weight_Y=if(eq(X\,1)\,0.5\,1):weight_U=if(eq(Y\,1)\,0.5\,1):weight_V=1
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ FFTFILT) += fate-filter-fftfilt-nyquist-yuv444p
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SCALE FFTFILT) += fate-filter-fftfilt-nyquist-yuv444p10le
+fate-filter-fftfilt-nyquist-yuv444p: CMD = framecrc -lavfi "nullsrc=s=64x47:r=5:d=0.2,format=yuv444p,geq=lum=192-128*mod(X\,2):cb=192-128*mod(Y\,2):cr=192-128*mod(X+Y\,2),$(FFTFILT_NYQUIST)"
+fate-filter-fftfilt-nyquist-yuv444p10le: CMD = framecrc -lavfi "nullsrc=s=64x47:r=5:d=0.2,format=yuv444p10,geq=lum=768-512*mod(X\,2):cb=768-512*mod(Y\,2):cr=768-512*mod(X+Y\,2),$(FFTFILT_NYQUIST),scale" -pix_fmt yuv444p10le
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT TELECINE FIELDMATCH) += fate-filter-fieldmatch-band-bff fate-filter-fieldmatch-pcn-bottom
 fate-filter-fieldmatch-band-bff: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,,1),telecine,fieldmatch=mchroma=0:y0=10:y1=30:order=bff"
@@ -868,6 +909,10 @@ fate-filter-framepack-columns-yuv420p16le: CMD = framecrc -lavfi "$(LEFT)[a];$(R
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT GBLUR) += fate-filter-gblur-horizontal-gbrap16le fate-filter-gblur-anisotropic-yuv420p
 fate-filter-gblur-horizontal-gbrap16le: CMD = framecrc -lavfi "$(call FATE_TSRC2,gbrap16,64x32),gblur=sigma=1:sigmaV=0:planes=1,scale" -pix_fmt gbrap16le
 fate-filter-gblur-anisotropic-yuv420p:   CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p,64x32),gblur=sigma=2:sigmaV=1:planes=1"
+
+# more slice threads than chroma rows
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT GBLUR) += fate-filter-gblur-threads
+fate-filter-gblur-threads: CMD = framecrc -filter_complex_threads 5 -lavfi "$(call FATE_TSRC2,yuv420p,96x8),gblur=sigma=2"
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT GEQ) += $(addprefix fate-filter-geq-, bilinear-gbrap16le nearest-yuv420p)
 FATE_GEQ_MEAN = (psum(X+1\,Y+1)-psum(X-2\,Y+1)-psum(X+1\,Y-2)+psum(X-2\,Y-2))/9
@@ -932,6 +977,82 @@ fate-filter-decimate-ppsrc-short: CMD = framecrc -lavfi "testsrc2=s=160x120:r=30
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT VIGNETTE) += fate-filter-vignette-backward-yuv444p fate-filter-vignette-backward-rgb24
 fate-filter-vignette-backward-%: CMD = framecrc -lavfi testsrc2=s=64x64:r=1:d=1,format=$(@:fate-filter-vignette-backward-%=%),vignette=a=0:x0=0:y0=0:mode=backward -pix_fmt $(@:fate-filter-vignette-backward-%=%)
+
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT FPS NEGATE FIELDMATCH) += fate-filter-fieldmatch-ppsrc-fps
+fate-filter-fieldmatch-ppsrc-fps: CMD = framecrc -lavfi "testsrc2=s=160x120:r=10:d=0.3,format=yuv420p,fps=30[a];testsrc2=s=160x120:r=30:d=0.3,format=yuv420p,negate[b];[a][b]fieldmatch=ppsrc=1"
+
+FATE_FIELDMATCH_PPSRC = fate-filter-fieldmatch-ppsrc-eof fate-filter-fieldmatch-ppsrc-short fate-filter-fieldmatch-ppsrc-single
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT NEGATE FIELDMATCH) += $(FATE_FIELDMATCH_PPSRC)
+$(FATE_FIELDMATCH_PPSRC): CMD = framecrc -lavfi "testsrc2=s=160x120:r=30:d=$(MAIN_DUR),format=yuv420p[a];testsrc2=s=160x120:r=30:d=$(CLEAN_DUR),format=yuv420p,negate[b];[a][b]fieldmatch=ppsrc=1"
+fate-filter-fieldmatch-ppsrc-eof:    MAIN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-eof:    CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-eof:    REF = $(SRC_PATH)/tests/ref/fate/filter-fieldmatch-ppsrc-fps
+fate-filter-fieldmatch-ppsrc-short:  MAIN_DUR = 0.2
+fate-filter-fieldmatch-ppsrc-short:  CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-single: MAIN_DUR = 0.03
+fate-filter-fieldmatch-ppsrc-single: CLEAN_DUR = 0.1
+
+# thumbnail sends its only frame together with EOF
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT THUMBNAIL NEGATE FIELDMATCH) += fate-filter-fieldmatch-ppsrc-thumbnail
+fate-filter-fieldmatch-ppsrc-thumbnail: CMD = framecrc -lavfi "testsrc2=s=160x120:r=30:d=0.03,format=yuv420p,thumbnail=9[a];testsrc2=s=160x120:r=30:d=0.03,format=yuv420p,negate[b];[a][b]fieldmatch=ppsrc=1"
+fate-filter-fieldmatch-ppsrc-thumbnail: REF = $(SRC_PATH)/tests/ref/fate/filter-fieldmatch-ppsrc-single
+
+# the output ends on the clean timeline, after its last frame, whatever the
+# main time base, the clean durations or the clean frames left without a pair
+FATE_FIELDMATCH_TB = fate-filter-fieldmatch-ppsrc-tb fate-filter-fieldmatch-ppsrc-tb-coarse fate-filter-fieldmatch-ppsrc-tb-eof
+FATE_FIELDMATCH_TB_PTS = fate-filter-fieldmatch-ppsrc-tb-gap fate-filter-fieldmatch-ppsrc-tb-nopts \
+                         fate-filter-fieldmatch-ppsrc-tb-eof-nopts fate-filter-fieldmatch-ppsrc-tb-eof-early \
+                         fate-filter-fieldmatch-ppsrc-tb-eof-early-ms \
+                         fate-filter-fieldmatch-ppsrc-tb-unknown-duration fate-filter-fieldmatch-ppsrc-tb-unknown-duration-ms \
+                         fate-filter-fieldmatch-ppsrc-tb-nopts-last fate-filter-fieldmatch-ppsrc-tb-nopts-end
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT SETTB NEGATE FIELDMATCH FPS) += $(FATE_FIELDMATCH_TB)
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT SETTB NEGATE SETPTS FIELDMATCH FPS) += $(FATE_FIELDMATCH_TB_PTS)
+$(FATE_FIELDMATCH_TB) $(FATE_FIELDMATCH_TB_PTS): CMD = framecrc -lavfi "testsrc2=s=160x120:r=30:d=0.2,format=yuv420p,settb=$(MAIN_TB)[a];testsrc2=s=160x120:r=30:d=$(CLEAN_DUR),format=yuv420p,negate$(CLEAN_PTS)[b];[a][b]fieldmatch=ppsrc=1,fps=30"
+$(FATE_FIELDMATCH_TB) $(FATE_FIELDMATCH_TB_PTS): REF = $(SRC_PATH)/tests/ref/fate/filter-fieldmatch-ppsrc-short
+fate-filter-fieldmatch-ppsrc-tb:        MAIN_TB = 1/60
+fate-filter-fieldmatch-ppsrc-tb:        CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-coarse: MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-coarse: CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-eof:    MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-eof:    CLEAN_DUR = 0.2
+fate-filter-fieldmatch-ppsrc-tb-gap:    MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-gap:    CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-gap:    CLEAN_PTS = ,setpts=PTS+gte(N\,6)
+fate-filter-fieldmatch-ppsrc-tb-nopts:  MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-nopts:  CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-nopts:  CLEAN_PTS = ,setpts=if(eq(N\,6)\,NAN\,PTS)
+fate-filter-fieldmatch-ppsrc-tb-nopts-last: MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-nopts-last: CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-nopts-last: CLEAN_PTS = ,setpts=strip_fps=1:expr=if(eq(N\,5)\,NAN\,PTS)
+fate-filter-fieldmatch-ppsrc-tb-nopts-last: REF = $(SRC_PATH)/tests/ref/fate/filter-fieldmatch-ppsrc-tb-nopts-last
+fate-filter-fieldmatch-ppsrc-tb-nopts-end: MAIN_TB = 1/60
+fate-filter-fieldmatch-ppsrc-tb-nopts-end: CLEAN_DUR = 0.2
+fate-filter-fieldmatch-ppsrc-tb-nopts-end: CLEAN_PTS = ,setpts=strip_fps=1:expr=if(gte(N\,5)\,NAN\,PTS)
+fate-filter-fieldmatch-ppsrc-tb-nopts-end: REF = $(SRC_PATH)/tests/ref/fate/filter-fieldmatch-ppsrc-tb-nopts-last
+fate-filter-fieldmatch-ppsrc-tb-eof-nopts: MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-eof-nopts: CLEAN_DUR = 0.2
+fate-filter-fieldmatch-ppsrc-tb-eof-nopts: CLEAN_PTS = ,setpts=if(eq(N\,6)\,NAN\,PTS)
+fate-filter-fieldmatch-ppsrc-tb-eof-early: MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-eof-early: CLEAN_DUR = 0.2
+fate-filter-fieldmatch-ppsrc-tb-eof-early: CLEAN_PTS = ,setpts=strip_fps=1:expr=PTS-eq(N\,6)
+fate-filter-fieldmatch-ppsrc-tb-eof-early-ms: MAIN_TB = 1/60
+fate-filter-fieldmatch-ppsrc-tb-eof-early-ms: CLEAN_DUR = 0.2
+fate-filter-fieldmatch-ppsrc-tb-eof-early-ms: CLEAN_PTS = ,settb=1/1000,setpts=strip_fps=1:expr=PTS-33*eq(N\,6)
+fate-filter-fieldmatch-ppsrc-tb-unknown-duration: MAIN_TB = 1/12
+fate-filter-fieldmatch-ppsrc-tb-unknown-duration: CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-unknown-duration: CLEAN_PTS = ,setpts=strip_fps=1:expr=PTS-eq(N\,6)
+fate-filter-fieldmatch-ppsrc-tb-unknown-duration-ms: MAIN_TB = 1/60
+fate-filter-fieldmatch-ppsrc-tb-unknown-duration-ms: CLEAN_DUR = 0.3
+fate-filter-fieldmatch-ppsrc-tb-unknown-duration-ms: CLEAN_PTS = ,settb=1/1000,setpts=strip_fps=1:expr=PTS-33*eq(N\,6)
+
+# setpts halves the timestamps and the EOF but keeps the durations
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT SETTB SETPTS SPLIT NEGATE FIELDMATCH FPS) += fate-filter-fieldmatch-ppsrc-tb-cutoff
+fate-filter-fieldmatch-ppsrc-tb-cutoff: CMD = framecrc -lavfi "testsrc2=s=160x120:r=30:d=0.2,format=yuv420p,settb=1/60,setpts=PTS/2,split[a][b];[b]negate[c];[a][c]fieldmatch=ppsrc=1,fps=60"
+
+# as above with three more clean frames, the first of them ends the last output frame
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT SETTB SETPTS SPLIT TRIM NEGATE FIELDMATCH FPS) += fate-filter-fieldmatch-ppsrc-tb-cutoff-next
+fate-filter-fieldmatch-ppsrc-tb-cutoff-next: CMD = framecrc -lavfi "testsrc2=s=160x120:r=30:d=0.3,format=yuv420p,settb=1/60,setpts=PTS/2,split[a][b];[a]trim=end_frame=6[m];[b]negate[c];[m][c]fieldmatch=ppsrc=1,fps=60"
+fate-filter-fieldmatch-ppsrc-tb-cutoff-next: REF = $(SRC_PATH)/tests/ref/fate/filter-fieldmatch-ppsrc-tb-cutoff
 
 # a full-scale negative sample every other 48 samples, for heights where the
 # row of the previous sample does not fit into 16 bits (p2p) and where the
