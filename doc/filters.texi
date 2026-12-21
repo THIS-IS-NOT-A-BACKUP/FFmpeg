@@ -26905,6 +26905,23 @@ ARIB_STD_B67
 
 @end table
 
+@item tonemap
+Tone mapping applied when HDR input is converted to SDR output. By default the
+AMF runtime decides.
+@table @samp
+@item copy
+Copy without tone mapping.
+
+@item amd
+AMD tone mapping.
+
+@item gamma
+Gamma.
+
+@item reinhard
+Reinhard.
+@end table
+
 @item in_primaries
 Override input color primaries.
 
@@ -27396,6 +27413,8 @@ Default duration is 1 second.
 @item offset
 Set cross fade start relative to first input stream in seconds.
 Default offset is 0.
+If the first input ends before the transition starts, the second input
+follows it without a transition.
 
 @item expr
 Set expression for custom transition effect.
