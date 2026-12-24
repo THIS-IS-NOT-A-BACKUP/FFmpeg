@@ -28,6 +28,7 @@
 #include "demux.h"
 #include "internal.h"
 #include "isom.h"
+#include "libavcodec/ac3_parser_internal.h"
 #include "libavcodec/dca.h"
 #include "libavcodec/flac.h"
 #include "libavcodec/g723_1.h"
@@ -359,15 +360,6 @@ static const AVCodecTag mp4_audio_types[] = {
     { AV_CODEC_ID_NONE,   AOT_NULL },
 };
 
-/* The shared parser returns core samples, except for ELD and USAC. */
-int ff_mov_audio_frame_length(const MPEG4AudioConfig *c)
-{
-    if (c->object_type != AOT_ER_AAC_ELD && c->object_type != AOT_USAC &&
-        c->sample_rate > 0 && c->ext_sample_rate > c->sample_rate)
-        return FFMIN(av_rescale(c->frame_length, c->ext_sample_rate, c->sample_rate), INT_MAX);
-    return c->frame_length;
-}
-
 int ff_mp4_read_dec_config_descr(void *logctx, AVStream *st, AVIOContext *pb)
 {
     enum AVCodecID codec_id;
@@ -424,7 +416,7 @@ int ff_mp4_read_dec_config_descr(void *logctx, AVStream *st, AVIOContext *pb)
             case AOT_ER_AAC_LD:
             case AOT_ER_AAC_ELD:
             case AOT_USAC:
-                st->codecpar->frame_size = ff_mov_audio_frame_length(&cfg);
+                st->codecpar->frame_size = ff_mpeg4audio_frame_length(&cfg);
                 break;
             case AOT_L1:
             case AOT_L2:
@@ -688,11 +680,27 @@ static int64_t mov_codec_packet_samples(const AVCodecParameters *par, const AVPa
     }
 }
 
-int64_t ff_mov_packet_samples(AVCodecParameters *par, const AVPacket *pkt,
-                              AVVorbisParseContext **vorbis)
+int ff_mov_packet_samples(AVCodecParameters *par, const AVPacket *pkt,
+                          AVVorbisParseContext **vorbis)
 {
-    int64_t samples = mov_codec_packet_samples(par, pkt, vorbis);
+    int duration;
 
-    return samples > 0 ? samples : av_get_audio_frame_duration2(par, pkt->size);
+    if (pkt) {
+        int64_t samples = mov_codec_packet_samples(par, pkt, vorbis);
+        if (samples > 0)
+            return samples <= INT_MAX ? samples : 0;
+    } else if (par->codec_id == AV_CODEC_ID_EAC3) {
+        /* MOV assembles six audio blocks per packet. */
+        return AC3_FRAME_SIZE;
+    }
+
+    /* A bitrate estimate is not a coded sample count for trimming. */
+    if (par->codec_id == AV_CODEC_ID_WMAV1 || par->codec_id == AV_CODEC_ID_WMAV2)
+        return FFMAX(par->frame_size, 0);
+
+    duration = av_get_audio_frame_duration2(par, pkt ? pkt->size : par->block_align);
+    if (!pkt && !duration && par->frame_size > 0)
+        return par->frame_size;
+    return duration;
 }
 #endif
