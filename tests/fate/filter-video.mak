@@ -43,6 +43,9 @@ fate-filter-w3fdif-complex: CMD = framecrc -flags bitexact -idct simple -i $(TAR
 
 FATE_FILTER_SAMPLES-$(call FILTERDEMDEC, W3FDIF, MPEGTS, MPEG2VIDEO) += $(FATE_W3FDIF)
 
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SCALE W3FDIF) += fate-filter-w3fdif-simple-16bit fate-filter-w3fdif-complex-16bit
+fate-filter-w3fdif-%-16bit: CMD = framecrc -lavfi "nullsrc=s=64x36:r=5:d=1,format=gray16,geq=if(lt(X\,32)\,64225+mod(37*X*X+101*Y*Y*Y+991*N*X\,1311)\,65535*gte(mod(37*X*X+101*Y*Y*Y+991*N*X\,97)\,48)),w3fdif=$(call FATE_TARGET_WORD,4),scale,format=gray16le" -flags +bitexact
+
 FATE_MCDEINT += fate-filter-mcdeint-fast
 fate-filter-mcdeint-fast: CMD = framecrc -flags bitexact -idct simple -i $(TARGET_SAMPLES)/mpeg2/mpeg2_field_encoding.ts -frames:v 30 -vf mcdeint=fast
 
@@ -307,6 +310,28 @@ fate-filter-thistogram-reverse-%: CMD = framecrc -lavfi "testsrc2=s=64x48:r=5:d=
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT HISTOGRAM) += fate-filter-histogram-overlay-alpha
 fate-filter-histogram-overlay-alpha: CMD = framecrc -lavfi testsrc2=s=65x49:r=1:d=1,format=yuva444p,histogram=components=15:display_mode=overlay,format=yuv444p -flags +bitexact
+
+FATE_VIBRANCE_ZERO = $(addprefix fate-filter-vibrance-zero-, gbrp gbrp16 rgb24 rgb48)
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SCALE SPLIT VIBRANCE) += $(FATE_VIBRANCE_ZERO)
+fate-filter-vibrance-zero-gbrp   fate-filter-vibrance-zero-rgb24: VIBRANCE_SRC = format=gbrp,geq=r=mod(37*X+101*Y\,256):g=mod(59*X+13*Y\,256):b=mod(7*X+83*Y\,256)
+fate-filter-vibrance-zero-gbrp16 fate-filter-vibrance-zero-rgb48: VIBRANCE_SRC = format=gbrp16,geq=r=mod(3701*X+10111*Y\,65536):g=mod(5903*X+1301*Y\,65536):b=mod(709*X+8311*Y\,65536)
+fate-filter-vibrance-zero-gbrp fate-filter-vibrance-zero-rgb24:   VIBRANCE_OUT = $(@:fate-filter-vibrance-zero-%=%)
+fate-filter-vibrance-zero-gbrp16 fate-filter-vibrance-zero-rgb48: VIBRANCE_OUT = $(@:fate-filter-vibrance-zero-%=%)le
+fate-filter-vibrance-zero-%: CMD = framecrc -filter_complex "nullsrc=s=64x48:r=1:d=1,$(VIBRANCE_SRC),scale,format=$(call FATE_TARGET_WORD,5),split[a][b];[a]scale,format=$(VIBRANCE_OUT)[in];[b]vibrance=0,scale,format=$(VIBRANCE_OUT)[out]" -map "[in]" -map "[out]" -flags +bitexact
+
+FATE_VIBRANCE_SRC = nullsrc=s=64x48:r=5:d=1,format=$(1),geq=r=$(2)*(1+4*mod(floor(X/4)\,4)):g=$(2)*(1+4*mod(floor(Y/4)\,4)):b=$(2)*(1+4*mod(floor(X/16)+floor(Y/16)+N\,4)),scale
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SCALE VIBRANCE) += fate-filter-vibrance-gbrp fate-filter-vibrance-gbrp16
+fate-filter-vibrance-gbrp: CMD = framecrc -lavfi "$(call FATE_VIBRANCE_SRC,gbrp,16),format=gbrp,vibrance=1.28" -flags +bitexact
+fate-filter-vibrance-gbrp16: CMD = framecrc -lavfi "$(call FATE_VIBRANCE_SRC,gbrp16,4112),format=gbrp16,vibrance=1.44,scale,format=gbrp16le" -flags +bitexact
+
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SCALE SPLIT VIBRANCE) += fate-filter-vibrance-shared-rgb24 fate-filter-vibrance-shared-rgb48
+fate-filter-vibrance-shared-rgb24: CMD = framecrc -filter_complex_threads 4 -filter_complex "$(call FATE_VIBRANCE_SRC,gbrp,16),format=rgb24,split[a][b];[b]vibrance=1.28[c]" -map "[a]" -map "[c]" -flags +bitexact
+fate-filter-vibrance-shared-rgb48: CMD = framecrc -filter_complex_threads 4 -filter_complex "$(call FATE_VIBRANCE_SRC,gbrp16,4112),format=rgb48,split[b][a];[b]vibrance=1.44,scale,format=rgb48le[d];[a]scale,format=rgb48le[c]" -map "[c]" -map "[d]" -flags +bitexact
+
+FATE_FILTER-$(call FILTERFRAMECRC, GRADIENTS FORMAT) += fate-filter-gradients-rgba
+fate-filter-gradients-rgba: CMD = framecrc -lavfi "gradients=s=32x24:r=1:d=1:speed=0:seed=1:n=2:c0=0x10ff5080:x0=4:y0=0:x1=20:y1=0:c1=0x705020ff,format=rgba" -flags +bitexact
+FATE_FILTER-$(call FILTERFRAMECRC, GRADIENTS FORMAT SCALE) += fate-filter-gradients-rgba64
+fate-filter-gradients-rgba64: CMD = framecrc -lavfi "gradients=s=32x24:r=1:d=1:speed=0:seed=1:n=2:c0=0x10ff5080:x0=4:y0=0:x1=20:y1=0:c1=0x705020ff,format=rgba64,scale,format=rgba64le" -flags +bitexact
 
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 FORMAT WAVEFORM) += fate-filter-waveform-alpha
 fate-filter-waveform-alpha: CMD = framecrc -lavfi testsrc2=s=65x49:r=1:d=1,format=yuva444p,waveform=components=15:graticule=green,format=yuv444p -flags +bitexact
@@ -1458,14 +1483,32 @@ fate-filter-scale-ref-time: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=160x90:r=4:d=
 FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SCALE_FILTER) += fate-filter-scale-ref-timebase
 fate-filter-scale-ref-timebase: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=160x90:r=4:d=2[m];testsrc2=s=64x48:r=2:d=2[r];[m][r]scale=eval=frame:w=rw+8*ref_t:h=rh"
 
-# sizes that do not evaluate to an int are rejected
-FATE_SCALE_SIZE_INVALID = $(addprefix fate-filter-scale-size-, circular range)
-FATE_FILTER-$(call ALLYES, FFMPEG LAVFI_INDEV WRAPPED_AVFRAME_DECODER WRAPPED_AVFRAME_ENCODER NULL_MUXER TESTSRC2_FILTER SCALE_FILTER) += $(FATE_SCALE_SIZE_INVALID)
+# n and ref_n start at 0, ref_n is the number of the ref frame in use
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SCALE_FILTER) += fate-filter-scale-frame-num
+fate-filter-scale-frame-num: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=160x90:r=4:d=2[m];testsrc2=s=64x48:r=2:d=2[r];[m][r]scale=eval=frame:w=100+n:h=50+ref_n"
+# the command runs when the inputs are resized, iw and rw are never equal in one frame pair
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SENDCMD_FILTER SPLIT_FILTER SCALE_FILTER) += fate-filter-scale-ref-cmd-resize
+fate-filter-scale-ref-cmd-resize: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=128x96:r=4:d=1,sendcmd=c=0.5\ scale@a\ w\ 64\,scale@b\ w\ 32\,scale@o\ h\ 24,split[a][b];[a]scale@a=128:96[m];[b]scale@b=64:48[r];[m][r]scale@o=2048/(iw-rw):48"
+# the main size and sample aspect ratio change together with the command
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SENDCMD_FILTER SCALE_FILTER) += fate-filter-scale-ref-cmd-resize-sar
+fate-filter-scale-ref-cmd-resize-sar: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=128x96:r=2:d=1,sendcmd=c=0.5\ scale@a\ w\ 32\,scale@o\ w\ -16,scale@a[m];testsrc2=s=64x16:r=2:d=1[r];[m][r]scale@o=32:rh:reset_sar=1"
+# the main frame is queued with its old size when the command drops the ref variable
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SENDCMD_FILTER CROP_FILTER SCALE_FILTER) += fate-filter-scale-ref-cmd-queued
+fate-filter-scale-ref-cmd-queued: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=128x96:r=1:d=1,crop@a[m];testsrc2=s=64x48:r=1:d=1,sendcmd=c=0\ crop@a\ w\ 64\,scale@o\ w\ iw[r];[m][r]scale@o=rw:ih:eval=frame"
+
+# sizes that do not evaluate to an int are rejected, ffprobe exits with 1
+FATE_SCALE_SIZE_INVALID = $(addprefix fate-filter-scale-size-, circular range range-width nan-width)
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SCALE_FILTER) += $(FATE_SCALE_SIZE_INVALID)
 $(FATE_SCALE_SIZE_INVALID): CMP = grep
-fate-filter-scale-size-circular: CMD = ffmpeg -f lavfi -i testsrc2=s=160x90:r=1:d=1,scale=oh:ow -f null -; test $$? -ne 0
-fate-filter-scale-size-circular: REF = Error when evaluating the expression .ow.
-fate-filter-scale-size-range: CMD = ffmpeg -f lavfi -i testsrc2=s=160x90:r=1:d=1,scale=1e10:1e10 -f null -; test $$? -ne 0
-fate-filter-scale-size-range: REF = Error when evaluating the expression .1e10.
+fate-filter-scale-size-circular: CMD = probe -f lavfi testsrc2=s=160x90:r=1:d=1,scale=oh:ow; test $$? -eq 1
+fate-filter-scale-size-circular: REF = Error when evaluating the size .oh:ow.
+fate-filter-scale-size-range: CMD = probe -f lavfi testsrc2=s=160x90:r=1:d=1,scale=1e10:1e10; test $$? -eq 1
+fate-filter-scale-size-range: REF = Error when evaluating the size .1e10:1e10.
+# only the width is out of range or NaN
+fate-filter-scale-size-range-width: CMD = probe -f lavfi testsrc2=s=160x90:r=1:d=1,scale=1e10:ow; test $$? -eq 1
+fate-filter-scale-size-range-width: REF = Error when evaluating the size .1e10:ow.
+fate-filter-scale-size-nan-width: CMD = probe -f lavfi testsrc2=s=160x90:r=1:d=1,scale=0/0:ow; test $$? -eq 1
+fate-filter-scale-size-nan-width: REF = Error when evaluating the size .0/0:ow.
 
 # rejected commands keep the size (parse error, self reference, ref
 # variable without a ref input, NaN, zero width)
@@ -1487,6 +1530,10 @@ fate-filter-scale-ref-eof: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=160x90:r=4:d=1
 # input size halves after the first frame, only eval=frame follows it
 FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER SPLIT_FILTER SCALE_FILTER) += fate-filter-scale-reinit
 fate-filter-scale-reinit: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=160x90:r=4:d=1,scale=eval=frame:w=if(lt(t\,0.25)\,160\,80):h=-1,split[a][b];[a]scale=iw/2:ih/2[out0];[b]scale=iw/2:ih/2:eval=frame[out1]"
+
+# the size fails to evaluate on the third frame, the output ends there
+FATE_FILTER_FFPROBE-$(call ALLYES, FFPROBE LAVFI_INDEV WRAPPED_AVFRAME_DECODER TESTSRC2_FILTER NULLSINK_FILTER SCALE2REF_FILTER) += fate-filter-scale2ref-eval-fail
+fate-filter-scale2ref-eval-fail: CMD = $(SCALE_FRAME_PROBE) "testsrc2=s=160x90:r=4:d=1[m];testsrc2=s=64x48:r=4:d=1[r];[m][r]scale2ref=eval=frame:w=if(gte(main_n\,2)\,0/0\,iw):h=ih[out0][s];[s]nullsink"
 
 # crop@s shrinks the input from 48x32 to 32x16 at 0.4 s, and null keeps the
 # link at the old size as buffersrc does, so only the frames show the change.

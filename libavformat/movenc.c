@@ -43,7 +43,6 @@
 #include "libavcodec/ac3_parser_internal.h"
 #include "libavcodec/dnxhddata.h"
 #include "libavcodec/dv_profile.h"
-#include "libavcodec/flac.h"
 #include "libavcodec/mpeg4audio.h"
 #include "libavcodec/mpegaudiodata.h"
 #include "libavcodec/get_bits.h"
@@ -943,22 +942,10 @@ static int mov_write_wfex_tag(AVFormatContext *s, AVIOContext *pb, MOVTrack *tra
 
 static int mov_write_dfla_tag(AVIOContext *pb, MOVTrack *track)
 {
-    int64_t pos = avio_tell(pb);
-    avio_wb32(pb, 0);
-    ffio_wfourcc(pb, "dfLa");
-    avio_w8(pb, 0); /* version */
-    avio_wb24(pb, 0); /* flags */
+    int i = track->last_stsd_index;
+    const uint8_t *info = ff_isom_flac_streaminfo(track->extradata[i], track->extradata_size[i]);
 
-    /* Expect the encoder to pass a METADATA_BLOCK_TYPE_STREAMINFO. */
-    if (track->extradata_size[track->last_stsd_index] != FLAC_STREAMINFO_SIZE)
-        return AVERROR_INVALIDDATA;
-
-    /* TODO: Write other METADATA_BLOCK_TYPEs if the encoder makes them available. */
-    avio_w8(pb, 1 << 7 | FLAC_METADATA_TYPE_STREAMINFO); /* LastMetadataBlockFlag << 7 | BlockType */
-    avio_wb24(pb, track->extradata_size[track->last_stsd_index]); /* Length */
-    avio_write(pb, track->extradata[track->last_stsd_index], track->extradata_size[track->last_stsd_index]); /* BlockData[Length] */
-
-    return update_size(pb, pos);
+    return info ? ff_isom_write_dfla(pb, info) : AVERROR_INVALIDDATA;
 }
 
 static int mov_write_dops_tag(AVFormatContext *s, AVIOContext *pb, MOVTrack *track)
@@ -1194,6 +1181,11 @@ static int mov_write_wave_tag(AVFormatContext *s, AVIOContext *pb, MOVTrack *tra
 
     avio_wb32(pb, 0);     /* size */
     ffio_wfourcc(pb, "wave");
+
+    if (track->par->codec_id == AV_CODEC_ID_FLAC) {
+        int ret = mov_write_dfla_tag(pb, track);
+        return ret < 0 ? ret : update_size(pb, pos);
+    }
 
     if (track->par->codec_id == AV_CODEC_ID_QDMC ||
         track->par->codec_id == AV_CODEC_ID_QDM2 ||
@@ -1677,6 +1669,7 @@ static int mov_write_audio_tag(AVFormatContext *s, AVIOContext *pb, MOVMuxContex
          track->par->codec_id == AV_CODEC_ID_AMR_WB        ||
          track->par->codec_id == AV_CODEC_ID_ALAC          ||
          mov_has_ms_audio_tag(track)                       ||
+         track->par->codec_id == AV_CODEC_ID_FLAC          ||
          track->par->codec_id == AV_CODEC_ID_QDM2          ||
          track->par->codec_id == AV_CODEC_ID_QDMC          ||
          track->par->codec_id == AV_CODEC_ID_VORBIS        ||
@@ -2314,6 +2307,8 @@ static unsigned int mov_get_codec_tag(AVFormatContext *s, MOVTrack *track)
                   track->par->codec_id == AV_CODEC_ID_H264 ||
                   track->par->codec_id == AV_CODEC_ID_DNXHD ||
                   track->par->codec_id == AV_CODEC_ID_MPEG2VIDEO ||
+                  track->par->codec_id == AV_CODEC_ID_FLAC ||
+                  track->par->codec_id == AV_CODEC_ID_OPUS ||
                   av_get_bits_per_sample(track->par->codec_id)))) { // pcm audio
         if (track->par->codec_id == AV_CODEC_ID_DVVIDEO)
             tag = mov_get_dv_codec_tag(s, track);
@@ -2383,9 +2378,6 @@ static unsigned int validate_codec_tag(const AVCodecTag *const *tags,
 
 static unsigned int mov_find_codec_tag(AVFormatContext *s, MOVTrack *track)
 {
-    if (is_cover_image(track->st))
-        return ff_codec_get_tag(codec_cover_image_tags, track->par->codec_id);
-
     if (track->mode == MODE_IPOD)
         if (!av_match_ext(s->url, "m4a") &&
             !av_match_ext(s->url, "m4v") &&
@@ -9377,8 +9369,10 @@ static int mov_init_track(AVFormatContext *s, MOVTrack *track,
         st->codecpar->codec_id == AV_CODEC_ID_MP3 &&
         ff_toupper4(st->codecpar->codec_tag) == MKTAG('.', 'M', 'P', '3'))
         st->codecpar->codec_tag = MKTAG('m', 'p', '4', 'a');
-    if (!track->tag)
-        track->tag  = mov_find_codec_tag(s, track);
+    if (is_cover_image(st))
+        track->tag = ff_codec_get_tag(codec_cover_image_tags, st->codecpar->codec_id);
+    else if (!track->tag)
+        track->tag = st->codecpar->codec_tag = mov_find_codec_tag(s, track);
     if (!track->tag) {
         av_log(s, AV_LOG_ERROR, "Could not find tag for codec %s in stream #%d, "
                "codec not currently supported in container\n",
@@ -9526,8 +9520,7 @@ static int mov_init_track(AVFormatContext *s, MOVTrack *track,
                        idx, track->par->sample_rate);
             }
         }
-        if (track->par->codec_id == AV_CODEC_ID_FLAC ||
-            track->par->codec_id == AV_CODEC_ID_TRUEHD) {
+        if (track->par->codec_id == AV_CODEC_ID_TRUEHD) {
             if (track->mode != MODE_MP4) {
                 av_log(s, AV_LOG_ERROR, "%s only supported in MP4.\n", avcodec_get_name(track->par->codec_id));
                 return AVERROR(EINVAL);
@@ -10662,9 +10655,11 @@ static const AVCodecTag codec_3gp_tags[] = {
 static const AVCodecTag *const codec_3gp_tags_list[] = { codec_3gp_tags, NULL };
 #endif
 
-#define MP4_ONLY_TAG_COUNT 1
+#define MP4_ONLY_TAG_COUNT 3
 static const AVCodecTag codec_mp4_tags[] = {
-    /* PSP and ISMV skip this MP4-only entry. */
+    /* PSP and ISMV skip these MP4-only entries. */
+    { AV_CODEC_ID_FLAC,            MKTAG('f', 'L', 'a', 'C') },
+    { AV_CODEC_ID_OPUS,            MKTAG('O', 'p', 'u', 's') },
     { AV_CODEC_ID_MP3,             MKTAG('.', 'm', 'p', '3') },
     { AV_CODEC_ID_MPEG4,           MKTAG('m', 'p', '4', 'v') },
     { AV_CODEC_ID_H264,            MKTAG('a', 'v', 'c', '1') },
@@ -10698,8 +10693,6 @@ static const AVCodecTag codec_mp4_tags[] = {
     { AV_CODEC_ID_EAC3,            MKTAG('e', 'c', '-', '3') },
     { AV_CODEC_ID_DTS,             MKTAG('m', 'p', '4', 'a') },
     { AV_CODEC_ID_TRUEHD,          MKTAG('m', 'l', 'p', 'a') },
-    { AV_CODEC_ID_FLAC,            MKTAG('f', 'L', 'a', 'C') },
-    { AV_CODEC_ID_OPUS,            MKTAG('O', 'p', 'u', 's') },
     { AV_CODEC_ID_VORBIS,          MKTAG('m', 'p', '4', 'a') },
     { AV_CODEC_ID_QCELP,           MKTAG('m', 'p', '4', 'a') },
     { AV_CODEC_ID_EVRC,            MKTAG('m', 'p', '4', 'a') },
