@@ -93,6 +93,13 @@ fate-ffprobe-show-groups-tmcd: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -v error -s
     -show_entries stream_group=:stream_group_disposition=:stream_group_tags=:stream_group_components=:stream_group_stream_disposition=:stream_group_stream_tags=:stream_group_stream_side_data=:stream=index \
     -of compact $(TARGET_SAMPLES)/mov/fcp_export8-236.mov
 
+# The two-channel sample entry alone says nothing about the decoded layout.
+FATE_MOV_FFPROBE-$(call ALLYES, MOV_DEMUXER FILE_PROTOCOL) += fate-mov-aac-probe-free-channels
+fate-mov-aac-probe-free-channels: CMD = \
+    probe -v error -nofind_stream_info -select_streams a:0 -show_entries stream=channels -of compact $(TARGET_SAMPLES)/mov/440hz-10ms.m4a && \
+    probe -v error -nofind_stream_info -select_streams a:0 -show_entries stream=channels -of compact $(TARGET_SAMPLES)/aac/CT_DecoderCheck/sbr_bc-ps_bc.mp4 && \
+    probe -v error -nofind_stream_info -select_streams a:0 -show_entries stream=channels -of compact $(TARGET_SAMPLES)/aac/al22_chCfg0PCE_44.mp4
+
 FATE_MOV_FASTSTART = fate-mov-faststart-4gb-overflow \
 
 FATE_SAMPLES_FFMPEG += $(FATE_MOV-yes) $(FATE_MOV_REMUX-yes)
@@ -1106,6 +1113,34 @@ fate-mov-3gp-udta-metadata: CMD = transcode lavfi "color=s=32x32:r=1:d=1" 3gp \
      -metadata copyright-eng=Copyright" \
     "-c copy" "-show_entries format_tags:stream_tags=language,title,title-fre"
 
+# QuickTime keys are kept, generic tags replace the equivalent ones.
+# The author must not replace the artist.
+FATE_MOV_FFMPEG_FFPROBE-$(call REMUX, MOV, MPEG4_ENCODER LAVFI_INDEV COLOR_FILTER WRAPPED_AVFRAME_DECODER) += fate-mov-qt-metadata fate-mov-mdta-location
+fate-mov-qt-metadata: CMD = transcode lavfi color=s=2x2:r=1:d=1 mov "-c:v mpeg4 -threads 1 \
+     -metadata artist=Performer -metadata author=Writer \
+     -metadata com.apple.quicktime.make=Apple -metadata com.apple.quicktime.model=iPhone \
+     -metadata com.apple.quicktime.creationdate=2026-11-13T15:24:50-0800 \
+     -metadata com.apple.quicktime.location.ISO6709=+51.3889+006.8611/ \
+     -metadata com.apple.quicktime.content.identifier=Kept -metadata content.identifier=Unrelated \
+     -metadata model=Edited -metadata location=+48.8584+002.2945/" \
+    "-c copy" "-show_entries format_tags"
+
+# The rounded loci must not replace or be joined to the exact locations.
+fate-mov-mdta-location: CMD = transcode lavfi color=s=2x2:r=1:d=1 mov "-c:v mpeg4 -threads 1 \
+     -metadata location=+48.858435+002.294481/Paris -metadata location-fre=+48.858435+002.294481/Paris \
+     -metadata com.apple.quicktime.location.ISO6709=+51.388912+006.861134/ -movflags use_metadata_tags" \
+    "-c copy" "-show_entries format_tags"
+
+# The QuickTime location and capture date are written as loci and date in mp4.
+# The author, sort tags and purchase date are written to ilst.
+FATE_MOV_FFMPEG_FFPROBE-$(call REMUX, MP4 MOV, MPEG4_ENCODER LAVFI_INDEV COLOR_FILTER WRAPPED_AVFRAME_DECODER) += fate-mov-qt-metadata-mp4
+fate-mov-qt-metadata-mp4: CMD = transcode lavfi color=s=2x2:r=1:d=1 mp4 "-c:v mpeg4 -threads 1 \
+     -metadata author=Writer -metadata sort_name=Name -metadata sort_artist=Artist -metadata sort_album_artist=Album_Artist \
+     -metadata sort_album=Album -metadata sort_composer=Composer -metadata sort_show=Show -metadata purchase_date=2010-04-28 \
+     -metadata com.apple.quicktime.creationdate=2026-11-13T15:24:50-0800 \
+     -metadata com.apple.quicktime.location.ISO6709=+51.3889+006.8611/" \
+    "-c copy" "-show_entries format_tags"
+
 # yuv2 defaults to full range BT.601; a colr matrix or a decoder option still takes precedence.
 MOV_YUV2_FILTERS = COLOR FORMAT SCALE
 FATE_MOV_FFMPEG_FFPROBE-$(call FILTERDEMDECENCMUX, $(MOV_YUV2_FILTERS), MOV, RAWVIDEO, RAWVIDEO, MOV) \
@@ -1130,6 +1165,7 @@ fate-mov-yuv2-color-range: CMD = run_with_temp \
 
 # The numeric QuickTime keys keep their type through a remux, a non-number
 # stays a string. The float32 3effffff (0.49999997) must not round to 0.5.
+# The location stays exact and is not repeated as loci.
 FATE_MOV_FFMPEG_FFPROBE-$(call ALLYES, COLOR_FILTER MPEG4_ENCODER MOV_MUXER \
                                       MOV_DEMUXER FRAMECRC_MUXER         \
                                       FILE_PROTOCOL PIPE_PROTOCOL)       \
@@ -1143,6 +1179,7 @@ tests/data/mov-mdta-numeric.mov: ffmpeg$(PROGSSUF)$(EXESUF) | tests/data
 	    -metadata com.apple.quicktime.live-photo.auto=1 \
 	    -metadata com.apple.quicktime.live-photo.vitality-score=0.49999997 \
 	    -metadata com.apple.quicktime.live-photo.vitality-scoring-version=4294967296 \
+	    -metadata com.apple.quicktime.location.ISO6709=+48.858435+002.294481/ \
 	    -metadata com.apple.quicktime.location.role=north \
 	    -metadata com.apple.quicktime.rating.user=-0 \
 	    -f mov $(TARGET_PATH)/$@ -y
@@ -1668,6 +1705,21 @@ fate-mov-mp4-iamf-5_1_4: CMD = transcode wav $(SRC) mp4 "-auto_conversion_filter
   -/stream_group $(TARGET_PATH)/tests/data/streamgroups/mix_presentation-5_1_4 \
   -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 -streamid 4:4 -streamid 5:5 -map [FRONT] -map [SIDE] -map [CENTER] -map [LFE] -map [TOP_FRONT] -map [TOP_BACK] -c:a flac -t 1" "-c:a copy -map 0" \
   "-show_entries stream_group=index,id,nb_streams,type:stream_group_components:stream_group_disposition:stream_group_tags:stream_group_stream=index,id:stream_group_stream_disposition"
+
+# The only IAMF substream and the video track both have ID 1. Check that
+# audio packets are not delivered on the video stream.
+FATE_MOV_FFMPEG_FFPROBE-$(call ALLYES, MOV_DEMUXER MP4_MUXER IAMFDEC IAMFENC FILE_PROTOCOL WAV_DEMUXER PCM_S16LE_DECODER RAWVIDEO_DEMUXER RAWVIDEO_DECODER MPEG4_ENCODER MPEG4_DECODER FLAC_ENCODER FLAC_DECODER) += fate-mov-mp4-iamf-stream-id-one
+fate-mov-mp4-iamf-stream-id-one: tests/data/mov-mp4-iamf-stream-id-one.mp4
+fate-mov-mp4-iamf-stream-id-one: CMD = probe -count_packets -show_entries stream=id,codec_name,nb_read_packets -of compact $(TARGET_PATH)/tests/data/mov-mp4-iamf-stream-id-one.mp4
+
+tests/data/mov-mp4-iamf-stream-id-one.mp4: TAG = GEN
+tests/data/mov-mp4-iamf-stream-id-one.mp4: tests/data/asynth-44100-2.wav tests/data/vsynth1.yuv ffmpeg$(PROGSSUF)$(EXESUF) | tests/data
+	$(M)$(TARGET_EXEC) $(TARGET_PATH)/ffmpeg$(PROGSSUF)$(EXESUF) -nostdin -v error -y -i $(TARGET_PATH)/$< \
+	    -f rawvideo -s 352x288 -pix_fmt yuv420p -i $(TARGET_PATH)/tests/data/vsynth1.yuv \
+	    -map 1:v -map 0:a -streamid 1:1 -c:v mpeg4 -c:a flac -frame_size:a 441 -t 0.04 \
+	    -stream_group type=iamf_audio_element:id=1:st=1,layer=ch_layout=stereo \
+	    -stream_group 'type=iamf_mix_presentation:id=2:stg=0,submix=parameter_id=100:parameter_rate=44100|element=stg=0:parameter_id=101:parameter_rate=44100|layout=sound_system=stereo' \
+	    $(TARGET_PATH)/$@
 
 # Test muxing an IAMF track alongside a video one, with video as the first track.
 tests/data/mov-mp4-iamf-7_1_4-video-first.mp4: TAG = GEN

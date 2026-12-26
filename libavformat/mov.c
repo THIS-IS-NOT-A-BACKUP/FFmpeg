@@ -368,10 +368,10 @@ static int mov_metadata_loci(MOVContext *c, AVIOContext *pb, unsigned len)
     if (*language && strcmp(language, "und")) {
         char key2[16];
         snprintf(key2, sizeof(key2), "%s-%s", key, language);
-        av_dict_set(&c->fc->metadata, key2, buf, 0);
+        av_dict_set(&c->udta_fallback, key2, buf, 0);
     }
     c->fc->event_flags |= AVFMT_EVENT_FLAG_METADATA_UPDATED;
-    return av_dict_set(&c->fc->metadata, key, buf, 0);
+    return av_dict_set(&c->udta_fallback, key, buf, 0);
 }
 
 // 3GPP TS 26.244 user data box or tnam, after its version and flags
@@ -480,6 +480,13 @@ static int mov_read_udta_string(MOVContext *c, AVIOContext *pb, MOVAtom atom)
     case MKTAG( 'c','p','i','l'): key = "compilation";
         parse = mov_metadata_int8_no_padding; break;
     case MKTAG( 'c','p','r','t'): key = "copyright"; tgp = 1; break;
+    case MKTAG( 'd','a','t','e'):
+        if (c->trak_index < 0 && !c->itunes_metadata) {
+            key = "com.apple.quicktime.creationdate";
+            raw = 1;
+            metadata = &c->udta_fallback;
+        }
+        break;
     case MKTAG( 'd','e','s','c'): key = "description"; break;
     case MKTAG( 'd','i','s','k'): key = "disc";
         parse = mov_metadata_track_or_disc_number; break;
@@ -531,7 +538,7 @@ static int mov_read_udta_string(MOVContext *c, AVIOContext *pb, MOVAtom atom)
     case MKTAG(0xa9,'A','R','T'): key = "artist";    break;
     case MKTAG(0xa9,'P','R','D'): key = "producer";  break;
     case MKTAG(0xa9,'a','l','b'): key = "album";     break;
-    case MKTAG(0xa9,'a','u','t'): key = "artist";    break;
+    case MKTAG(0xa9,'a','u','t'): key = "author";    break;
     case MKTAG(0xa9,'c','h','p'): key = "chapter";   break;
     case MKTAG(0xa9,'c','m','t'): key = "comment";   break;
     case MKTAG(0xa9,'c','o','m'): key = "composer";  break;
@@ -1076,13 +1083,9 @@ static int mov_read_iacb(MOVContext *c, AVIOContext *pb, MOVAtom atom)
         return AVERROR(ENOMEM);
     iamf = &sc->iamf->iamf;
 
-    ret = ff_alloc_extradata(st->codecpar, descriptors_size);
+    ret = ff_get_extradata(c->fc, st->codecpar, pb, descriptors_size);
     if (ret < 0)
         return ret;
-
-    ret = avio_read(pb, st->codecpar->extradata, descriptors_size);
-    if (ret != descriptors_size)
-        return ret < 0 ? ret : AVERROR_INVALIDDATA;
 
     ffio_init_read_context(&b, st->codecpar->extradata, descriptors_size);
     descriptor_pb = &b.pub;
@@ -1500,17 +1503,15 @@ static int mov_read_chnl(MOVContext *c, AVIOContext *pb, MOVAtom atom)
 static int mov_read_wfex(MOVContext *c, AVIOContext *pb, MOVAtom atom)
 {
     AVStream *st = get_curr_st(c);
-    uint32_t tag;
     int ret;
 
     if (!st)
         return 0;
+    if (atom.type != MKTAG('w','f','e','x'))
+        return ff_mov_read_wfex(c->fc, pb, st->codecpar, atom.size);
 
-    tag = st->codecpar->codec_tag;
     if ((ret = ff_get_wav_header(c->fc, pb, st->codecpar, atom.size, 0)) < 0)
         av_log(c->fc, AV_LOG_WARNING, "get_wav_header failed\n");
-    if (atom.type != MKTAG('w','f','e','x'))
-        st->codecpar->codec_tag = tag;
 
     return ret;
 }
@@ -2467,8 +2468,17 @@ static int mov_read_colr(MOVContext *c, AVIOContext *pb, MOVAtom atom)
             c->heif_icc_profile_items++;
         }
         ret = ffio_read_size(pb, icc_profile, atom.size - 4);
-        if (ret < 0)
+        if (ret < 0) {
+            if (st) {
+                av_packet_side_data_remove(st->codecpar->coded_side_data,
+                                           &st->codecpar->nb_coded_side_data,
+                                           AV_PKT_DATA_ICC_PROFILE);
+            } else {
+                av_freep(&item->icc_profile);
+                item->icc_profile_size = 0;
+            }
             return ret;
+        }
         if (st)
             ((MOVStreamContext *)st->priv_data)->stsd_colr_trc = 1;
     } else if (st) {
@@ -5337,7 +5347,8 @@ static int build_open_gop_key_points(AVStream *st)
     uint32_t cra_index;
     MOVStreamContext *sc = st->priv_data;
 
-    if (st->codecpar->codec_id != AV_CODEC_ID_HEVC || !sc->sync_group_count)
+    if (st->codecpar->codec_id != AV_CODEC_ID_HEVC || !sc->sync_group_count ||
+        sc->tts_count)
         return 0;
 
     /* The following HEVC NAL type reveal the use of open GOP sync points
@@ -6124,7 +6135,7 @@ static int mov_fit_sample_table(MOVContext *c, AVStream *st)
     // rate may come from a sample description the packets do not use. A
     // single duration of 1 selects the chunk demuxing of mov_build_index().
     if (fit.samples <= 0 || !sc->stts_count || sc->ctts_count || sc->iamf ||
-        sc->stsd_count != 1 ||
+        sc->stsd_count != 1 || sc->tts_count ||
         sti->need_parsing == AVSTREAM_PARSE_FULL ||
         sti->need_parsing == AVSTREAM_PARSE_FULL_RAW ||
         (sc->stts_count == 1 && sc->stts_data[0].duration == 1))
@@ -6191,7 +6202,8 @@ static int mov_read_trak(MOVContext *c, AVIOContext *pb, MOVAtom atom)
 
     // Here stsc refers to a chunk not described in stco. This is technically invalid,
     // but we can overlook it (clearing stsc) whenever stts_count == 0 (indicating no samples).
-    if (!sc->chunk_count && !sc->stts_count && sc->stsc_count) {
+    if (!sc->chunk_count && !sc->stts_count && sc->stsc_count &&
+        !sc->stsc_fragment_count) {
         sc->stsc_count = 0;
         av_freep(&sc->stsc_data);
     }
@@ -6371,8 +6383,10 @@ static int mov_read_keys(MOVContext *c, AVIOContext *pb, MOVAtom atom)
         if (!c->meta_keys[i])
             return AVERROR(ENOMEM);
         int ret = ffio_read_size(pb, c->meta_keys[i], key_size);
-        if (ret < 0)
+        if (ret < 0) {
+            av_freep(&c->meta_keys[i]);
             return ret;
+        }
         c->meta_keys[i][key_size] = 0;
     }
 
@@ -9877,8 +9891,12 @@ static int mov_read_hvce(MOVContext *c, AVIOContext *pb, MOVAtom atom)
         return AVERROR(ENOMEM);
 
     ret = ffio_read_size(pb, sd->data, atom.size);
-    if (ret < 0)
+    if (ret < 0) {
+        av_packet_side_data_remove(st->codecpar->coded_side_data,
+                                   &st->codecpar->nb_coded_side_data,
+                                   AV_PKT_DATA_HEVC_CONF);
         return ret;
+    }
 
     return 0;
 }
@@ -10416,7 +10434,7 @@ static int mov_read_infe(MOVContext *c, AVIOContext *pb, MOVAtom atom)
         av_bprint_finalize(&item_name, NULL);
         return AVERROR(ENOMEM);
     }
-    if (i == c->nb_heif_item) {
+    if (i == c->nb_heif_item || item->st) {
         av_bprint_finalize(&item_name, NULL);
         return AVERROR_INVALIDDATA;
     }
@@ -11948,6 +11966,7 @@ static int mov_read_close(AVFormatContext *s)
     mov->dv_fctx = NULL;
 
     mov_free_meta_keys(mov);
+    av_dict_free(&mov->udta_fallback);
 
     av_freep(&mov->trex_data);
     av_freep(&mov->bitrates);
@@ -12980,8 +12999,8 @@ static int mov_parse_heif_layered_video_auxl_gmap(AVFormatContext *s,
         av_exif_get_entry(s, &entry->value.ifd, 0x30, 0, &maker48);
     }
     if ((!maker33 && !maker48) ||
-        (maker33 && maker33->type != AV_TIFF_SRATIONAL) ||
-        (maker48 && maker48->type != AV_TIFF_SRATIONAL))
+        (maker33 && (maker33->type != AV_TIFF_SRATIONAL || !maker33->count)) ||
+        (maker48 && (maker48->type != AV_TIFF_SRATIONAL || !maker48->count)))
         return 0;
 
     if (maker33)
@@ -13529,11 +13548,11 @@ static void fix_stream_ids(AVFormatContext *s)
         }
     }
 
-    if (highest_id < lowest_iamf_id)
+    if (!highest_id || highest_id < lowest_iamf_id)
         return;
 
     highest_id += !lowest_iamf_id;
-    for (int i = 0; highest_id > 1 && i < s->nb_stream_groups; i++) {
+    for (int i = 0; i < s->nb_stream_groups; i++) {
         AVStreamGroup *stg = s->stream_groups[i];
         if (stg->type != AV_STREAM_GROUP_PARAMS_IAMF_AUDIO_ELEMENT)
             continue;
@@ -13626,6 +13645,10 @@ static int mov_read_header(AVFormatContext *s)
         av_log(s, AV_LOG_ERROR, "moov atom not found\n");
         return AVERROR_INVALIDDATA;
     }
+    err = av_dict_copy(&s->metadata, mov->udta_fallback, AV_DICT_DONT_OVERWRITE);
+    av_dict_free(&mov->udta_fallback);
+    if (err < 0)
+        return err;
     av_log(mov->fc, AV_LOG_TRACE, "on_parse_exit_offset=%"PRId64"\n", avio_tell(pb));
 
     if (mov->found_iloc && mov->found_iinf) {
@@ -14184,7 +14207,7 @@ static int mov_read_packet(AVFormatContext *s, AVPacket *pkt)
     int i;
     mov->fc = s;
  retry:
-    if (s->pb->pos == 0) {
+    if (s->pb->pos == 0 && !s->pb->seek) {
 
         // Discard current fragment index
         if (mov->frag_index.allocated_size > 0) {
