@@ -2728,6 +2728,7 @@ CONFIG_EXTRA="
     celp_math
     d3d12_intra_refresh
     d3d12_motion_estimator
+    d3d12_quality_vs_speed
     d3d12_video_process_reference_info
     d3d12va_encode
     d3d12va_me_precision_eighth_pixel
@@ -3151,7 +3152,7 @@ dnxhd_decoder_select="blockdsp idctdsp"
 dnxhd_encoder_select="blockdsp fdctdsp idctdsp mpegvideoenc pixblockdsp videodsp"
 dss_mixed_decoder_select="ds2_decoder g723_1_decoder dss_sp_decoder"
 dvvideo_decoder_select="dvprofile idctdsp"
-dvvideo_encoder_select="dvprofile fdctdsp me_cmp pixblockdsp"
+dvvideo_encoder_select="aandcttables dvprofile fdctdsp me_cmp pixblockdsp"
 dxa_decoder_deps="zlib"
 dxv_decoder_select="lzf texturedsp"
 dxv_encoder_select="texturedspenc"
@@ -3977,7 +3978,7 @@ mcc_muxer_select="smpte_436m"
 mcc_muxer_suggest="eia608_to_smpte436m_bsf"
 mlp_demuxer_select="mlp_parser"
 mmf_muxer_select="riffenc"
-mov_demuxer_select="iso_media riffdec"
+mov_demuxer_select="ac3_parser iso_media riffdec"
 mov_demuxer_suggest="iamfdec zlib"
 mov_muxer_select="cbs_apv_lavf cbs_av1_lavf cbs_h264_lavf cbs_h265_lavf cbs_vp9_lavf dvprofile iso_media iso_writer riffenc rtpenc_chain vp9_superframe_bsf aac_adtstoasc_bsf eac3_frame_merge_bsf ac3_parser"
 mov_muxer_suggest="iamfenc"
@@ -7156,6 +7157,9 @@ test_code cc "windows.h d3d12video.h" "D3D12_FEATURE_DATA_VIDEO_ENCODER_RESOURCE
 test_code cc "windows.h d3d12video.h" "D3D12_VIDEO_ENCODER_CODEC c = D3D12_VIDEO_ENCODER_CODEC_AV1; (void)c;" && enable d3d12va_av1_headers
 test_code cc "windows.h d3d12video.h" "D3D12_FEATURE_DATA_VIDEO_ENCODER_INTRA_REFRESH_MODE check = { 0 };" && enable d3d12_intra_refresh
 test_code cc "windows.h d3d12video.h" "D3D12_VIDEO_ENCODER_MOTION_ESTIMATION_PRECISION_MODE m = D3D12_VIDEO_ENCODER_MOTION_ESTIMATION_PRECISION_MODE_EIGHTH_PIXEL; (void)m;" && enable d3d12va_me_precision_eighth_pixel
+test_code cc "windows.h d3d12video.h" "D3D12_FEATURE_DATA_VIDEO_ENCODER_SUPPORT1 check = { 0 }; (void)check.MaxQualityVsSpeed;" && \
+test_code cc "windows.h d3d12video.h" "D3D12_VIDEO_ENCODER_RATE_CONTROL_CQP1 cqp1 = { 0 }; (void)cqp1.QualityVsSpeed;" && \
+enable d3d12_quality_vs_speed
 test_code cc "windows.h d3d12video.h" "D3D12_FEATURE_DATA_VIDEO_MOTION_ESTIMATOR check = { 0 };" && enable d3d12_motion_estimator
 test_code cc "windows.h d3d12video.h" "D3D12_FEATURE_DATA_VIDEO_PROCESS_REFERENCE_INFO check = { 0 };" && enable d3d12_video_process_reference_info
 check_type "windows.h" "DPI_AWARENESS_CONTEXT" -D_WIN32_WINNT=0x0A00
