@@ -5597,6 +5597,7 @@ static int mov_build_index(MOVContext *mov, AVStream *st)
                     e->size = sample_size;
                     e->min_distance = distance;
                     e->flags = keyframe ? AVINDEX_KEYFRAME : 0;
+                    sc->has_nonkey |= !keyframe;
                     av_log(mov->fc, AV_LOG_TRACE, "AVIndex stream %d, sample %u, offset %"PRIx64", dts %"PRId64", "
                             "size %u, distance %u, keyframe %d\n", st->index, current_sample,
                             current_offset, current_dts, sample_size, distance, keyframe);
@@ -6491,24 +6492,43 @@ static int mov_read_custom(MOVContext *c, AVIOContext *pb, MOVAtom atom)
     }
 
     if (mean && key && val) {
-        if (strcmp(key, "iTunSMPB") == 0) {
+        MOVStreamContext *sc = st->priv_data;
+        AVCodecParameters *par = st->codecpar;
+
+        if (sc->smpb_count && !av_strcasecmp(key, "iTunSMPB"))
+            goto end;
+        if (c->trak_index < 0 && par->sample_rate > 0 &&
+            !strcmp(mean, "com.apple.iTunes") && !strcmp(key, "iTunSMPB")) {
             int64_t priming, remainder, samples;
-            // The counts are in the clock the sample table is stored with.
-            const MOVStreamContext *sc = st->priv_data;
-            AVRational stored_tb = sc->stored_time_scale ?
+            const AVRational sample_tb = { 1, par->sample_rate };
+            // By default the counts are in the clock the sample table is stored with.
+            AVRational tag_tb = sc->stored_time_scale ?
                 (AVRational){ 1, sc->stored_time_scale } : st->time_base;
             if (ff_itunes_parse_smpb(val, &priming, &remainder, &samples) >= 0) {
-                if(priming>0 && priming<16384)
-                    st->codecpar->initial_padding = priming = av_rescale_q(priming, stored_tb,
-                                                                           (AVRational){ 1, st->codecpar->sample_rate });
+                int64_t total = priming + samples + remainder;
+                /* Fragments can add samples after the sample table. */
+                int64_t coded = !c->trex_count && sc->stbl_index_entries == sc->sample_count ?
+                                (int64_t)sc->sample_count * par->frame_size : 0;
+                int64_t duration = av_rescale_q(st->duration, st->time_base, sample_tb);
+
+                /* Counts of all coded samples, or of all HE-AAC core samples, are not in ticks. */
+                if (total && (coded == total || coded == total * 2))
+                    tag_tb = (AVRational){ coded / total, par->sample_rate };
+                /* Use the first tag with a valid sample count. */
+                sc->smpb_count = samples;
+                sc->smpb_end = 0;
+                ffstream(st)->first_discard_sample = ffstream(st)->last_discard_sample = 0;
+                if (priming < 16384 && (priming || (!sc->elst_count && par->codec_id == AV_CODEC_ID_AAC)))
+                    par->initial_padding = av_rescale_q(priming, tag_tb, sample_tb);
+                remainder = av_rescale_q(remainder, tag_tb, sample_tb);
+                samples   = av_rescale_q(samples, tag_tb, sample_tb);
                 if (remainder > 0) {
-                    int64_t duration = av_rescale_q(st->duration, st->time_base,
-                                                    (AVRational){ 1, st->codecpar->sample_rate });
-                    remainder = av_rescale_q(remainder, stored_tb,
-                                             (AVRational){ 1, st->codecpar->sample_rate });
-                    samples = av_rescale_q(samples, stored_tb,
-                                           (AVRational){ 1, st->codecpar->sample_rate });
-                    if (duration > remainder && duration > samples) {
+                    /* Without an edit list, stts can already leave out padding. */
+                    if (!sc->elst_count && coded) {
+                        if (coded > remainder && coded > samples)
+                            sc->smpb_end = coded - remainder;
+                        sc->smpb_frame_size = par->frame_size;
+                    } else if (duration > remainder && duration > samples) {
                         ffstream(st)->first_discard_sample = duration - remainder;
                         ffstream(st)->last_discard_sample = duration;
                     }
@@ -6534,6 +6554,7 @@ static int mov_read_custom(MOVContext *c, AVIOContext *pb, MOVAtom atom)
                "Unhandled or malformed custom metadata of size %"PRId64"\n", atom.size);
     }
 
+end:
     avio_seek(pb, end, SEEK_SET);
     av_freep(&key);
     av_freep(&val);
@@ -7211,6 +7232,7 @@ static int mov_read_trun(MOVContext *c, AVIOContext *pb, MOVAtom atom)
             distance = 0;
             index_entry_flags |= AVINDEX_KEYFRAME;
         }
+        sc->has_nonkey |= !keyframe;
         // Fragments can overlap in time.  Discard overlapping frames after
         // decoding.
         if (prev_dts >= dts)
@@ -14095,7 +14117,11 @@ static int mov_audio_trim(MOVContext *mov, AVStream *st, AVPacket *pkt,
     /* A new trun ends the preceding run or the initial sample table. */
     const int last = sc->current.index >= sti->nb_index_entries ||
                      (sample_index + 1 < sc->tts_count && sc->tts_data[sample_index + 1].run_start);
-    const int ends = (last || edit) && !(pkt->flags & AV_PKT_FLAG_DISCARD);
+    /* Probing can double the frame size of HE-AAC. */
+    const int64_t smpb_keep = sc->smpb_end && sample_index < sc->stbl_index_entries ?
+                              av_rescale(sc->smpb_end - (int64_t)sample_index * sc->smpb_frame_size,
+                                         par->frame_size, sc->smpb_frame_size) : INT64_MAX;
+    const int ends = (last || edit || smpb_keep < par->frame_size) && !(pkt->flags & AV_PKT_FLAG_DISCARD);
     int64_t keep = INT64_MAX, full = 0, full_ticks;
     int64_t duration = tts ? tts->duration : 0;
     const int use_desc = desc && desc->sample_rate > 0 && (sc->stsd_count > 1 || par->sample_rate <= 0);
@@ -14126,6 +14152,8 @@ static int mov_audio_trim(MOVContext *mov, AVStream *st, AVPacket *pkt,
     }
     if (!ends || rate <= 0)
         return 0;
+    if (full <= 0 && smpb_keep != INT64_MAX)
+        full = par->frame_size;
     /* The table duration is a fallback when no coded sample count is available. */
     if (full <= 0)
         full = av_rescale_rnd(duration, rate, sc->time_scale, AV_ROUND_DOWN);
@@ -14161,10 +14189,9 @@ static int mov_audio_trim(MOVContext *mov, AVStream *st, AVPacket *pkt,
         keep = FFMAX(keep, start < 0 ? av_sat_sub64(0, av_rescale(start, rate, sc->time_scale)) : 0);
     }
     /* The packet keeps its coded length, the side data trims it. */
-    if (full <= keep)
-        return 0;
-    pkt->duration = av_rescale(full, sc->time_scale, rate);
-    return full - keep;
+    if (full > keep)
+        pkt->duration = av_rescale(full, sc->time_scale, rate);
+    return av_clip64(full - FFMIN(keep, smpb_keep), 0, full);
 }
 
 static void mov_finalize_packet(AVStream *st, const AVIndexEntry *sample,
@@ -15115,9 +15142,12 @@ static int64_t mov_get_skip_samples(AVStream *st, int sample)
 static int64_t mov_seek_anchor(const AVStream *st, AVRational time_base,
                                int64_t dts, int64_t pts)
 {
+    const MOVStreamContext *sc = st->priv_data;
+
     /* Audio starts with the key in decode order, which leaves its decoder
-     * the reordering delay as history before the first picture. */
-    if (pts == dts || st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+     * the reordering delay as history before the first picture. A track with
+     * non-key samples needs none: its decoder starts clean on a keyframe. */
+    if (pts == dts || (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && !sc->has_nonkey))
         return av_rescale_q(dts, time_base, st->time_base);
 
     /* Rounding the PTS up can skip a cue still active at the seek point. */
@@ -15163,7 +15193,7 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
         int64_t next_root_atom = mc->next_root_atom;
         int64_t presentation = AV_NOPTS_VALUE;
         const enum AVMediaType seek_type = st->codecpar->codec_type;
-        int64_t seek_pts = seek_dts;
+        int64_t seek_pts = seek_dts, audio_pts;
 
         if (seek_type == AVMEDIA_TYPE_VIDEO)
             presentation = FFMAX(edit ? edit->presentation_start : INT64_MIN,
@@ -15171,6 +15201,10 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
         if ((flags & AVSEEK_FLAG_BACKWARD) && presentation != AV_NOPTS_VALUE &&
             av_compare_ts(presentation, time_base, si->seek_ts, si->seek_time_base) <= 0)
             seek_pts = presentation;
+        /* sample_time leaves the audio its pre-roll before the request. */
+        audio_pts = (flags & AVSEEK_FLAG_ANY) ? seek_dts : seek_pts;
+        if (si->seek_has_preroll_flag)
+            audio_pts = FFMAX(FFMIN(audio_pts, sample_time), seek_dts);
         sti->skip_samples = mov_get_skip_samples(st, sample);
 
         for (i = 0; i < s->nb_streams; i++) {
@@ -15183,7 +15217,8 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
                 continue;
 
             mc->next_root_atom = 0;
-            timestamp = mov_seek_anchor(st, time_base, seek_dts, seek_pts);
+            timestamp = mov_seek_anchor(st, time_base, seek_dts,
+                                        st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ? audio_pts : seek_pts);
             /* the video search takes a presentation time, undo its offset */
             if (seek_pts == seek_dts && seek_type == AVMEDIA_TYPE_VIDEO && st->codecpar->codec_type == seek_type)
                 timestamp = av_sat_add64(timestamp, av_sat_add64(sc->min_corrected_pts, sc->dts_shift));
