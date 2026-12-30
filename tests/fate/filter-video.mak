@@ -926,13 +926,17 @@ fate-filter-backgroundkey-blend-%: CMD = framecrc -lavfi "$(SRC),backgroundkey=t
 FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT BILATERAL) += fate-filter-bilateral-yuv420p
 fate-filter-bilateral-yuv420p: CMD = framecrc -lavfi "$(call FATE_TSRC2,yuv420p),bilateral=sigmaS=3:sigmaR=0.2:planes=15,scale" -pix_fmt yuv420p
 
-FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT CHROMAKEY) += $(addprefix fate-filter-chromakey-, blend-yuva420p blend-yuva444p10le hard-yuva422p10le)
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT CHROMAKEY) += $(addprefix fate-filter-chromakey-, blend-yuva420p blend-yuva444p10le hard-yuva422p10le hard-yuva444p16le)
 fate-filter-chromakey-%: FMT = $(call FATE_TARGET_WORD,5)
 fate-filter-chromakey-%: SRC = $(call FATE_TSRC2,$(call FATE_NE,$(FMT)))
 fate-filter-chromakey-blend-%: CMD = framecrc -lavfi "$(SRC),chromakey=color=0x00ff00:similarity=0.2:blend=0.05,scale" -pix_fmt $(FMT)
 fate-filter-chromakey-hard-%:  CMD = framecrc -lavfi "$(SRC),chromakey=color=0x00ff00:similarity=0.4,scale" -pix_fmt $(FMT)
+# flipping the picture has to flip the result, also at the edges and with slice threads
+FATE_FILTER-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ SPLIT HFLIP VFLIP CHROMAKEY EXTRACTPLANES BLEND) += fate-filter-chromakey-flip
+fate-filter-chromakey-flip: KEY = chromakey=color=0x00ff00:similarity=0.2:blend=0.3
+fate-filter-chromakey-flip: CMD = framecrc -filter_complex_threads 3 -lavfi "nullsrc=s=32x32:r=5:d=0.4,format=yuva444p,geq=lum=0:cb=mod(37*X+91*Y+50*N\,256):cr=mod(53*X+29*Y\,256):a=0,split[a][b];[a]$(KEY),extractplanes=a[c];[b]hflip,vflip,$(KEY),hflip,vflip,extractplanes=a[d];[c][d]blend=all_expr=255*gt(abs(A-B)\,1)"
 
-FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT CHROMAHOLD) += $(addprefix fate-filter-chromahold-, hard-yuv444p blend-yuva420p yuv-yuv422p12le)
+FATE_FILTER-$(call FILTERFRAMECRC, TESTSRC2 SCALE FORMAT CHROMAHOLD) += $(addprefix fate-filter-chromahold-, hard-yuv444p hard-yuv444p16le blend-yuva420p yuv-yuv422p12le)
 fate-filter-chromahold-%: FMT = $(call FATE_TARGET_WORD,5)
 fate-filter-chromahold-%: SRC = $(call FATE_TSRC2,$(call FATE_NE,$(FMT)))
 fate-filter-chromahold-hard-%:  CMD = framecrc -lavfi "$(SRC),chromahold=color=0x00ff00:similarity=0.4,scale" -pix_fmt $(FMT)
@@ -1256,7 +1260,8 @@ $(FATE_FILTER_LUT3D_INTERP): tests/data/luts/corners.cube
 $(FATE_FILTER_LUT3D_INTERP): CMD = framecrc -lavfi "nullsrc=s=36x6:r=1:d=1,format=gbrp,geq=r=51*mod(X\,6):g=51*floor(X/6):b=51*Y,lut3d=$(LUT_DIR)/corners.cube:interp=$(@:fate-filter-lut3d-%=%)"
 
 # the channels have different sums, so swapping two of them changes the crc
-LUT_RAMP = nullsrc=s=8x32:r=1:d=1,format=$(1),geq=r=$(2)*(X+8*Y):g=$(2)*mod(3*(X+8*Y)\,200):b=$(2)*(56+mod(5*(X+8*Y)\,200)):a=$(2)*mod(7*(X+8*Y)\,240)
+# 0+ turns a -0 from mod() into 0
+LUT_RAMP = nullsrc=s=8x32:r=1:d=1,format=$(1),geq=r=$(2)*(X+8*Y):g=$(2)*(0+mod(3*(X+8*Y)\,200)):b=$(2)*(56+mod(5*(X+8*Y)\,200)):a=$(2)*(0+mod(7*(X+8*Y)\,240))
 # fps keeps a reference, so the filter after it has to copy the frame
 FATE_FILTER_LUT3D_FORMAT = $(addprefix fate-filter-lut3d-, gbrap10le gbrp14le gbrap16le gbrapf32le argb)
 FATE_FILTER_LUT_FORMAT-$(call FILTERFRAMECRC, NULLSRC FORMAT GEQ FPS SCALE LUT3D) += $(FATE_FILTER_LUT3D_FORMAT)
