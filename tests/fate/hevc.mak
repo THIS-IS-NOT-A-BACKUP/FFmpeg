@@ -286,7 +286,7 @@ FATE_HEVC_FFPROBE-$(call PARSERDEMDEC, HEVC, HEVC, HEVC) += fate-hevc-atc-sei-re
 fate-hevc-monochrome-crop: CMD = probeframes -show_entries frame=width,height:stream=width,height $(TARGET_SAMPLES)/hevc/hevc-monochrome.hevc
 FATE_HEVC_FFPROBE-$(call PARSERDEMDEC, HEVC, HEVC, HEVC) += fate-hevc-monochrome-crop
 
-fate-hevc-afd-tc-sei: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -bitexact -flags output_corrupt -show_entries frame_side_data_list -select_streams v $(TARGET_SAMPLES)/mpegts/loewe.ts
+fate-hevc-afd-tc-sei: CMD = probe -flags output_corrupt -show_entries frame_side_data_list -select_streams v $(TARGET_SAMPLES)/mpegts/loewe.ts
 FATE_HEVC_FFPROBE-$(call PARSERDEMDEC, HEVC, HEVC, HEVC, EXTRACT_EXTRADATA_BSF) += fate-hevc-afd-tc-sei
 
 fate-hevc-hdr10-plus-metadata: CMD = probeframes -show_entries frame=side_data_list $(TARGET_SAMPLES)/hevc/hdr10_plus_h265_sample.hevc
@@ -297,6 +297,15 @@ FATE_HEVC_FFPROBE-$(call DEMDEC, MOV, HEVC) += fate-hevc-hdr10-plus-padded-sei-m
 
 fate-hevc-hdr-vivid-metadata: CMD = probeframes -show_entries frame=side_data_list $(TARGET_SAMPLES)/hevc/hdr_vivid_h265_sample.hevc
 FATE_HEVC_FFPROBE-$(call PARSERDEMDEC, HEVC, HEVC, HEVC) += fate-hevc-hdr-vivid-metadata
+
+# Replace the late prefix user-data SEI in the first packet of multiview.mov
+# with a minimal SMPTE ST 2094-50 App5 SEI. The SEI belongs to the next frame
+# in decoding order, covering the buffer copy in hevc_update_thread_context().
+APP5_THREAD_CONTEXT_PATCH = \000\000\000\040\116\001\004\033\265\000\220\000\001\000\200\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\200
+fate-hevc-app5-thread-context: CMD = run_with_patched_temp \
+    "$(FFMPEG) -nostdin -v error -i $(TARGET_SAMPLES)/hevc/multiview.mov -map 0:v:0 -c copy -f mov -y" \
+    "$(FFMPEG) -nostdin -v error -bitexact -vf sidedata=mode=select:type=DYNAMIC_HDR_SMPTE_2094_APP5 -f framecrc - -threads 4 -i" mov 12417 "$(APP5_THREAD_CONTEXT_PATCH)"
+FATE_HEVC-$(call FRAMECRC, MOV, HEVC, SIDEDATA_FILTER MOV_MUXER) += fate-hevc-app5-thread-context
 
 fate-hevc-dv-rpu: CMD = probeframes -show_entries frame=side_data_list -select_streams 0 -read_intervals "%+\#2" $(TARGET_SAMPLES)/hevc/dv84.mov
 FATE_HEVC_FFPROBE-$(call DEMDEC, MOV, HEVC) += fate-hevc-dv-rpu

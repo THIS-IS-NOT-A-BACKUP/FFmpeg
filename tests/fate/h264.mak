@@ -265,6 +265,16 @@ FATE_H264_FFPROBE-$(call PARSERDEMDEC, H264, H264, H264) += fate-h264-timecode-p
 FATE_H264_FFPROBE-$(call PARSERDEMDEC, H264, H264, H264) += fate-h264-skip-pred \
                                                             fate-h264-skip-pred-fields
 
+FATE_H264-$(call FRAMEMD5, H264, H264, H264_PARSER ERROR_RESILIENCE) += \
+    fate-h264-er-narrow \
+    fate-h264-er-mv-predictor40 \
+    fate-h264-er-filter-bframes \
+    fate-h264-er-list1-fallback
+fate-h264-er-narrow: CMD = thread_type=frame framemd5 -i $(TARGET_SAMPLES)/h264/er-narrow.h264
+fate-h264-er-mv-predictor40: CMD = thread_type=frame framemd5 -i $(TARGET_SAMPLES)/h264/er-mv-predictor40.h264
+fate-h264-er-filter-bframes: CMD = thread_type=frame framemd5 -i $(TARGET_SAMPLES)/h264/er-filter-bframes.h264
+fate-h264-er-list1-fallback: CMD = thread_type=frame framemd5 -i $(TARGET_SAMPLES)/h264/er-list1-fallback.h264
+
 FATE_SAMPLES_AVCONV += $(FATE_H264-yes)
 FATE_SAMPLES_FFPROBE += $(FATE_H264_FFPROBE-yes)
 FATE_H264_GENERATED-$(call ALLYES, FFPROBE H264_DEMUXER H264_PARSER H264_DECODER FILE_PROTOCOL) += fate-h264-field-order-poc
@@ -522,7 +532,7 @@ fate-h264-skip-pred-pts:                          CMD = probeframes -show_entrie
 fate-h264-late-sei:                               CMD = probeframes -of compact -show_entries frame=color_transfer $(TARGET_SAMPLES)/h264/late-sei.mp4
 fate-h264-timecode-probe:                         CMD = probe -of compact -show_entries frame=key_frame,pict_type:frame_side_data_list \
                                                         -read_intervals "%+\#2" $(TARGET_SAMPLES)/h264/crew_cif_timecode-2.h264
-fate-h264-afd:                                    CMD = run ffprobe$(PROGSSUF)$(EXESUF) -bitexact -apply_cropping 0 \
+fate-h264-afd:                                    CMD = probe -apply_cropping 0 \
                                                         -show_entries frame=width,height,crop_top,crop_bottom,crop_left,crop_right:frame_side_data_list:stream=width,height,coded_width,coded_height \
                                                         $(TARGET_SAMPLES)/h264/bbc2.sample.h264
 
@@ -542,7 +552,7 @@ fate-h264-encparams: CMD = venc_data $(TARGET_SAMPLES)/h264-conformance/FRext/FR
 FATE_SAMPLES_DUMP_DATA += fate-h264-encparams
 
 # Progressive-source fields must not acquire an interlaced stream label.
-fate-h264-twofields-packet-probe: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -bitexact -v 0 -select_streams v \
+fate-h264-twofields-packet-probe: CMD = probe -v 0 -select_streams v \
                                           -show_entries stream=field_order,avg_frame_rate \
                                           $(TARGET_SAMPLES)/h264/twofields_packet.mp4
 
@@ -556,6 +566,6 @@ tests/data/h264-pic-struct-mismatch.h264: | tests/data
 	      printf '\000\000\000\001\145\210\202\013\002\277\366\366\163\174\012\153\155\260\365\037'; } > $@
 
 fate-h264-field-order-poc: tests/data/h264-pic-struct-mismatch.h264
-fate-h264-field-order-poc: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -v error -bitexact \
+fate-h264-field-order-poc: CMD = probe -v error \
     -show_entries stream=field_order:frame=interlaced_frame,top_field_first -of compact \
     $(TARGET_PATH)/tests/data/h264-pic-struct-mismatch.h264
